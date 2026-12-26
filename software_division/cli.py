@@ -6,8 +6,8 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from software_division.launch import ProfileNotReady, TerminalRequired, run_task
-from software_division.profiles import REPO_ROOT, UnknownProfile, check_profile, get_profile, load_config, load_registry
+from software_division.launch import ProfileNotReady, TerminalRequired, UnsafeWorkdir, run_task
+from software_division.profiles import UnknownProfile, check_profile, get_profile, load_config, load_registry
 
 ICONS = {"local": "🖥", "nube": "☁"}
 
@@ -77,26 +77,30 @@ def run(
     cwd: Path = typer.Option(
         None, "--cwd", exists=True, file_okay=False, help="Carpeta de trabajo del agente (default: la actual)."
     ),
-    yolo: bool = typer.Option(False, "--yolo", help="Ejecuta los comandos sin pedir permiso. No hay sandbox."),
+    yolo: bool = typer.Option(False, "--yolo", help="Ejecuta los comandos sin pedir permiso."),
+    docker: bool = typer.Option(
+        None, "--docker/--no-docker", help="Corre en un container o en tu máquina (default: container solo en yolo)."
+    ),
     output: Path = typer.Option(None, "-o", "--output", help="Guarda la trayectoria en este archivo."),
 ) -> None:
     """Lanza una tarea con un perfil, si está listo. Sale con 0 si el agente la dio por terminada."""
     profile = find_profile(load_registry(), name)
     yolo = yolo or load_config(profile)["agent"].get("mode") == "yolo"
     workdir = (cwd or Path.cwd()).resolve()
-    if yolo and workdir.is_relative_to(REPO_ROOT):
-        console.print(f"[bold red]Abortado:[/bold red] en modo yolo no se puede trabajar dentro del fork ({REPO_ROOT}).")
-        console.print("Pasá un --cwd fuera del repo.")
-        raise typer.Exit(1)
+    docker = yolo if docker is None else docker
     agent = {"mode": "yolo", "agent_class": "interactive", "confirm_exit": False} if yolo else {}
     if output:
         agent["output_path"] = str(output)
     console.print(f"Carpeta de trabajo: {workdir}")
+    console.print(f"Entorno: {'Docker (la carpeta se ve como /workspace)' if docker else 'local, sin sandbox'}")
     try:
-        result = run_task(name, task, cwd=workdir, agent=agent)
+        result = run_task(name, task, cwd=workdir, use_docker=docker, agent=agent)
     except ProfileNotReady as e:
         console.print(f"[bold red]No se lanzó:[/bold red] el perfil '{name}' no está listo.")
         print_results(e.results)
+        raise typer.Exit(1) from e
+    except UnsafeWorkdir as e:
+        console.print(f"[bold red]Abortado:[/bold red] {e}\nPasá otra carpeta con --cwd.")
         raise typer.Exit(1) from e
     except TerminalRequired as e:
         console.print(f"[bold red]No se lanzó:[/bold red] {e}")

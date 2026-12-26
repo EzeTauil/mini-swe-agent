@@ -1,6 +1,8 @@
 """Registro, configuración y chequeos de los perfiles. Lo comparten la CLI y `launch`."""
 
 import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import requests
@@ -9,11 +11,14 @@ import yaml
 os.environ.setdefault("MSWEA_SILENT_STARTUP", "1")  # antes de importar minisweagent, que imprime un banner
 
 from minisweagent.config import get_config_from_spec
+from minisweagent.environments.docker import DockerEnvironmentConfig
 from minisweagent.utils.serialize import recursive_merge
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROFILES_FILE = Path(__file__).parent / "config" / "profiles.yaml"
 OLLAMA_TIMEOUT = 3
+DOCKER_IMAGE = "python:3.12"
+DOCKER_TIMEOUT = 10
 
 
 class UnknownProfile(ValueError):
@@ -74,6 +79,32 @@ def check_nube(model: dict) -> list[tuple[bool, str]]:
             f"Costo conocido de {name}: US${cost_in:g}/{cost_out:g} por Mtok"
             if has_cost
             else f"LiteLLM no conoce el costo de {name}: el cost_limit no funcionaría",
+        ),
+    ]
+
+
+def check_docker() -> list[tuple[bool, str]]:
+    """Mira que Docker funcione y que la imagen esté bajada. No baja nada."""
+    docker = DockerEnvironmentConfig.model_fields["executable"].default  # el mismo que va a usar el core
+    if not shutil.which(docker):
+        return [(False, f"Docker no está instalado (no se encontró el ejecutable '{docker}')")]
+
+    def succeeds(*args: str) -> bool:
+        try:
+            return subprocess.run([docker, *args], capture_output=True, timeout=DOCKER_TIMEOUT).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
+
+    if not succeeds("version"):
+        return [(False, "El daemon de Docker no responde (probá: docker version)")]
+    has_image = succeeds("image", "inspect", DOCKER_IMAGE)
+    return [
+        (True, "Docker responde"),
+        (
+            has_image,
+            f"Imagen {DOCKER_IMAGE} bajada"
+            if has_image
+            else f"Falta la imagen {DOCKER_IMAGE} (docker pull {DOCKER_IMAGE})",
         ),
     ]
 
