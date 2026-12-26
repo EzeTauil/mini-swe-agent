@@ -1,0 +1,15 @@
+# Perfil local (Ollama). Se carga encima de mini_textbased.yaml, desde la raíz del repo:
+#   .venv/bin/python -m minisweagent -c mini_textbased.yaml -c software_division/config/local_ollama.yaml
+agent:
+  step_limit: 100
+  wall_time_limit_seconds: 3600
+environment:
+  environment_class: software_division.environments.filtered_local.FilteredLocalEnvironment
+model:
+  model_name: ollama_chat/qwen2.5-coder:7b
+  model_class: litellm_textbased
+  context_window: 16384
+  cost_tracking: ignore_errors
+  model_kwargs:
+    api_base: http://localhost:11434
+    num_ctx: 16384  # contexto real en Ollama; context_window solo le avisa al agente
