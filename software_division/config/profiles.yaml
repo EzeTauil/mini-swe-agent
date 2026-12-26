@@ -1,0 +1,15 @@
+# Registro de perfiles. `configs` se aplica en orden (equivale a los -c de mini); las rutas son desde la raíz del repo.
+default: local
+profiles:
+  local:
+    tipo: local
+    descripcion: Qwen2.5-Coder 7B en Ollama, sin costo
+    configs:
+      - mini_textbased.yaml
+      - software_division/config/local_ollama.yaml
+  nube:
+    tipo: nube
+    descripcion: Claude Sonnet 4.6 por la API de Anthropic, con costo real
+    configs:
+      - mini.yaml
+      - software_division/config/cloud_claude.yaml

@@ -1,0 +1,8 @@
+# Perfil nube (Anthropic). Se carga encima de mini.yaml, desde la raíz del repo:
+#   .venv/bin/python -m minisweagent -c mini.yaml -c software_division/config/cloud_claude.yaml
+# La API key NO va acá: LiteLLM la lee de la variable de entorno ANTHROPIC_API_KEY.
+environment:
+  environment_class: software_division.environments.filtered_local.FilteredLocalEnvironment
+model:
+  model_name: anthropic/claude-sonnet-4-6
+  cost_tracking: default  # modelo pago: el costo alimenta el cost_limit
