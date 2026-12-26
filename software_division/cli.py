@@ -4,12 +4,22 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from software_division.launch import ProfileNotReady, TerminalRequired, UnsafeWorkdir, run_task
 from software_division.profiles import UnknownProfile, check_profile, get_profile, load_config, load_registry
+from software_division.verify import Verification
 
 ICONS = {"local": "🖥", "nube": "☁"}
+CHECK_STYLES = {
+    "passed": "[green]✓ pasó[/green]",
+    "failed": "[red]✗ falló[/red]",
+    "error": "[red]✗ error[/red]",
+    "timeout": "[red]✗ timeout[/red]",
+    "skipped": "[yellow]– omitido[/yellow]",
+}
+OUTPUT_LINES = 15
 
 app = typer.Typer(help="Perfiles de modelo de software_division.", no_args_is_help=True)
 console = Console(highlight=False)
@@ -25,6 +35,33 @@ def find_profile(registry: dict, name: str) -> dict:
 def print_results(results: list[tuple[bool, str]]) -> None:
     for ok, message in results:
         console.print(f"  {'[green]✓[/green]' if ok else '[red]✗[/red]'} {message}")
+
+
+def print_verification(verification: Verification) -> None:
+    git = verification.git
+    console.print("\n[bold]Verificación[/bold]")
+    if git.status == "completed":
+        console.print(f"  git: la tarea cambió {len(git.changes)} archivo(s)")
+        for change in git.changes:
+            console.print(f"    {escape(change.expandtabs(2))}")
+        if git.staged_diff:
+            console.print("    La tarea también modificó el índice (staged).")
+        if git.head_before != git.head_after:
+            console.print(f"    HEAD cambió: {git.head_before[:8] or '(sin commits)'} → {git.head_after[:8]}")
+    else:
+        console.print(f"  git: {'error' if git.status == 'error' else 'omitido'} ({escape(git.detail)})")
+    for check in verification.checks:
+        ran = check.status != "skipped"
+        info = f"{escape(check.command)} ({check.duration:.1f} s)" if ran else check.detail
+        console.print(f"  {check.name}: {CHECK_STYLES[check.status]} {info}")
+        if ran and check.status != "passed":
+            console.print(f"    {check.detail or f'Código de salida: {check.exit_code}'}")
+            for line in (check.stdout + check.stderr).splitlines()[-OUTPUT_LINES:]:
+                console.print(f"    │ {escape(line)}")
+    if git.changed_by_checks:
+        console.print("  [yellow]Aviso:[/yellow] los comandos de verificación modificaron archivos:")
+        for change in git.changed_by_checks:
+            console.print(f"    {escape(change.expandtabs(2))}")
 
 
 @app.command("list")
@@ -81,9 +118,14 @@ def run(
     docker: bool = typer.Option(
         None, "--docker/--no-docker", help="Corre en un container o en tu máquina (default: container solo en yolo)."
     ),
+    test_cmd: str = typer.Option(None, "--test-cmd", help="Tests a correr al final, en el mismo entorno."),
+    lint_cmd: str = typer.Option(None, "--lint-cmd", help="Lint a correr al final, en el mismo entorno."),
+    verify_timeout: float = typer.Option(
+        None, "--verify-timeout", min=1, help="Segundos para cada comando de verificación (default: 300)."
+    ),
     output: Path = typer.Option(None, "-o", "--output", help="Guarda la trayectoria en este archivo."),
 ) -> None:
-    """Lanza una tarea con un perfil, si está listo. Sale con 0 si el agente la dio por terminada."""
+    """Lanza una tarea con un perfil, si está listo. Sale con 0 si el agente terminó y no falló ninguna verificación."""
     profile = find_profile(load_registry(), name)
     yolo = yolo or load_config(profile)["agent"].get("mode") == "yolo"
     workdir = (cwd or Path.cwd()).resolve()
@@ -94,7 +136,16 @@ def run(
     console.print(f"Carpeta de trabajo: {workdir}")
     console.print(f"Entorno: {'Docker (la carpeta se ve como /workspace)' if docker else 'local, sin sandbox'}")
     try:
-        result = run_task(name, task, cwd=workdir, use_docker=docker, agent=agent)
+        result = run_task(
+            name,
+            task,
+            cwd=workdir,
+            use_docker=docker,
+            test_cmd=test_cmd,
+            lint_cmd=lint_cmd,
+            verify_timeout=verify_timeout,
+            agent=agent,
+        )
     except ProfileNotReady as e:
         console.print(f"[bold red]No se lanzó:[/bold red] el perfil '{name}' no está listo.")
         print_results(e.results)
@@ -109,7 +160,14 @@ def run(
         f"\n{'[green]✓[/green]' if result.success else '[red]✗[/red]'} {result.exit_status}: "
         f"{result.n_calls} llamadas, US${result.cost:.4f}"
     )
-    if not result.success:
+    print_verification(result.verification)
+    verdict = {
+        True: "[bold green]verificado[/bold green]",
+        False: "[bold red]no verificado[/bold red]",
+        None: "[bold yellow]sin verificar[/bold yellow] (no hay tests ni lint configurados)",
+    }
+    console.print(f"  Veredicto: {verdict[result.verified_success]}")
+    if result.verified_success is False:
         raise typer.Exit(1)
 
 

@@ -2,7 +2,7 @@
 
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from software_division.profiles import (
@@ -14,6 +14,7 @@ from software_division.profiles import (
     load_config,
     load_registry,
 )
+from software_division.verify import VERIFY_TIMEOUT, GitTracker, Verification, verify
 
 from minisweagent.agents import get_agent
 from minisweagent.environments import get_environment
@@ -48,11 +49,17 @@ class TaskResult:
     cost: float
     n_calls: int
     trajectory: dict
+    verification: Verification
 
     @property
     def success(self) -> bool:
         """El agente dio la tarea por terminada. No garantiza que esté bien hecha."""
         return self.exit_status == "Submitted"
+
+    @property
+    def verified_success(self) -> bool | None:
+        """El agente terminó y pasaron todos los checks configurados. None: terminó, pero no había nada configurado."""
+        return self.verification.passed if self.success else False
 
 
 def check_workdir(workdir: Path, *, yolo: bool, use_docker: bool) -> None:
@@ -93,6 +100,9 @@ def run_task(
     *,
     cwd: str | Path | None = None,
     use_docker: bool | None = None,
+    test_cmd: str | None = None,
+    lint_cmd: str | None = None,
+    verify_timeout: float | None = None,
     **overrides: dict,
 ) -> TaskResult:
     """Corre `task` con un perfil y devuelve el resultado.
@@ -101,10 +111,19 @@ def run_task(
     Sin `cwd`, trabaja en la del perfil o en la carpeta actual. `use_docker=None` usa Docker solo en modo yolo; con
     Docker, de `environment` solo cuentan `cwd`, `env` y `timeout`. Lanza `UnknownProfile`, `UnsafeWorkdir`,
     `TerminalRequired` o `ProfileNotReady` antes de gastar nada. Los errores del modelo durante la corrida se propagan.
+
+    `test_cmd` y `lint_cmd` corren al final, en el mismo entorno, con `verify_timeout` segundos cada uno. Con `None` se
+    toma lo del perfil (`verification: {test_cmd, lint_cmd, timeout}`); con `""` no se corre.
     """
     if unknown := overrides.keys() - SECTIONS:
         raise TypeError(f"Secciones desconocidas: {sorted(unknown)}. Válidas: {sorted(SECTIONS)}")
     profile = get_profile(load_registry(), profile_name)
+    defaults = profile.get("verification", {})
+    test_cmd = defaults.get("test_cmd") if test_cmd is None else test_cmd
+    lint_cmd = defaults.get("lint_cmd") if lint_cmd is None else lint_cmd
+    timeout = defaults.get("timeout", VERIFY_TIMEOUT) if verify_timeout is None else verify_timeout
+    if timeout <= 0:
+        raise ValueError(f"El timeout de verificación tiene que ser mayor que 0: {timeout}")
     config = recursive_merge(
         load_config(profile), overrides, {"environment": {"cwd": str(Path(cwd).resolve())}} if cwd else None
     )
@@ -123,19 +142,31 @@ def run_task(
 
     model = get_model(config=config["model"])
     environment = docker_config(config["environment"], workdir) if use_docker else config["environment"]
+    output_path = Path(config["agent"].get("output_path") or os.devnull).resolve()
     env = get_environment(environment, default_type="local")
+    git = GitTracker(
+        env, exclude=str(output_path.relative_to(workdir)) if output_path.is_relative_to(workdir) else None
+    )
     try:
+        git.start()
         # el agente default no pregunta ni imprime
         agent = get_agent(model, env, config["agent"], default_type="default" if yolo else "interactive")
         info = agent.run(task)
+        finished = info.get("exit_status") == "Submitted"
+        verification = verify(env, git, finished=finished, test_cmd=test_cmd, lint_cmd=lint_cmd, timeout=timeout)
     finally:
+        git.cleanup()
         if use_docker:
             env.cleanup()
-    return TaskResult(
+    result = TaskResult(
         profile_name=profile_name,
         exit_status=info.get("exit_status", ""),
         submission=info.get("submission", ""),
         cost=agent.cost,
         n_calls=agent.n_calls,
-        trajectory=agent.save(None),
+        trajectory={},
+        verification=verification,
     )
+    extra = {"verified_success": result.verified_success, "verification": asdict(verification)}
+    result.trajectory = agent.save(agent.config.output_path, {"info": extra})
+    return result
